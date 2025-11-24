@@ -16,7 +16,7 @@
 Ce projet consiste à implémenter une version du jeu d’arcade **Q*bert** (1982), jouable :
 
 - par un **humain** via le clavier,
-- par un **agent autonome** utilisant de l’**Intelligence Artificielle** (Q-learning).
+- par un **agent autonome** utilisant de l’**Intelligence Artificielle**.
 
 Le jeu reprend les principaux éléments de la version originale :
 

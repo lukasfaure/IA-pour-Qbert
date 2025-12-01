@@ -39,9 +39,13 @@ def main():
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_q:
                     running = False
+                elif event.key == pygame.K_RETURN and (getattr(state, "round_complete", False) or getattr(state, "game_over", False)):
+                    # Reset du round ou de la partie
+                    state = env.reset()
+                    done = False
                 else:
                     a = action_from_key(event.key)
-                    if a in ACTIONS:
+                    if a in ACTIONS and not done:
                         action = a
 
         if not done and action is not None:

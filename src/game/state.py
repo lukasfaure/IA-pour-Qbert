@@ -1,23 +1,39 @@
-
 from dataclasses import dataclass, field
-from typing import List, Tuple
+from typing import List, Tuple, Literal #literal c une liste qui peut prendre que certaines valeurs
 from .constants import (
     GRID_HEIGHT,
     CUBE_STATE_START,
 )
 
+EnemyType = Literal["coily_egg", "coily_snake", "red_ball", "green_ball"]
+DiscSide = Literal["left", "right"]
+
+@dataclass
+class Disc:
+    row: int            # rangée où est le disque
+    side: DiscSide      # "left" ou "right"
+    active: bool = True
+
+@dataclass
+class Enemy:
+    row: int
+    col: int
+    type: EnemyType
+    active: bool = True  # si jamais on veut désactiver temporairement
+
 @dataclass
 class GameState:
     # grid[row][col] = 0 / 1 / 2 (start/intermediate/final)
-    grid: List[List[int]] = field(default_factory=list)
+    grid: List[List[int]] = field(default_factory=list) # grid est un attribut qui quontient une liste de liste d'entiers et on initialise cette liste avec une  nouvelle liste vide par défaut
     qbert_pos: Tuple[int, int] = (0, 0)
     level: int = 1
     score: int = 0
     lives: int = 3
     round_complete: bool = False
     game_over: bool = False
-
-    def copy(self) -> "GameState":
+    enemies: List[Enemy] = field(default_factory=list) # field permet de créer des listes différentes pour chaque game state 
+    discs: list[Disc] = field(default_factory=list) 
+    def copy(self):
         new_grid = [row.copy() for row in self.grid]
         return GameState(
             grid=new_grid,
@@ -27,9 +43,11 @@ class GameState:
             lives=self.lives,
             round_complete=self.round_complete,
             game_over=self.game_over,
+            enemies=[Enemy(e.row, e.col, e.type, e.active) for e in self.enemies],
+            discs=[Disc(d.row, d.side, d.active) for d in self.discs],
         )
 
-def create_initial_grid() -> list[list[int]]:
+def create_initial_grid():
     """
     Crée une grille pour la pyramide :
     - row 0 : 1 cube

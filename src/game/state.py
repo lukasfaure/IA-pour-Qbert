@@ -4,8 +4,7 @@ from .constants import (
     GRID_HEIGHT,
     CUBE_STATE_START,
 )
-
-EnemyType = Literal["coily_egg", "coily_snake", "red_ball", "green_ball"]
+EnemyType = Literal["coily_egg", "coily_snake", "red_ball", "green_ball", "slick", "sam"]
 DiscSide = Literal["left", "right"]
 
 @dataclass

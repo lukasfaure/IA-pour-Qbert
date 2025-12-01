@@ -1,7 +1,7 @@
 
 FPS = 60
 
-# Pyramide de Q*bert : 7 rangées => 28 cubes
+# Pyramide: 7 rangées => 28 cubes
 GRID_HEIGHT = 7  # number of rows (0..6)
 
 # Taille fenêtre

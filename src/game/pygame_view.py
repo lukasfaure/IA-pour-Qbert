@@ -148,6 +148,34 @@ class PygameView:
             color = (120, 255, 120)
             pygame.draw.circle(self.screen, color, (x, y - 5), 11)
 
+        elif enemy.type == "ugg":
+            # Ugg : monstre violet sur le côté gauche
+            color = (180, 0, 180)
+            pygame.draw.polygon(
+                self.screen,
+                color,
+                [
+                    (x,     y - 8),
+                    (x + 10, y),
+                    (x,     y + 10),
+                    (x - 10, y),
+                ],
+            )
+
+        elif enemy.type == "wrong_way":
+            # Wrong-way : monstre rouge/orange sur le côté droit
+            color = (220, 80, 0)
+            pygame.draw.polygon(
+                self.screen,
+                color,
+                [
+                    (x,     y - 8),
+                    (x + 10, y),
+                    (x,     y + 10),
+                    (x - 10, y),
+                ],
+            )
+
     def _draw_disc(self, disc: Disc) -> None:
         # On ancre le disque sur la rangée donnée, à gauche ou à droite
         row = disc.row

@@ -1,4 +1,3 @@
-# src/main_human.py
 import pygame
 from config import WINDOW_WIDTH, WINDOW_HEIGHT, FPS
 from game.environment import QbertEnv, ACTIONS

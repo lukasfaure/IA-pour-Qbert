@@ -23,42 +23,118 @@ class QbertEnv:
     des ennemis, des disques, du score et des vies.
     """
 
-    def __init__(self, level: int = 1) -> None:
+    def __init__(self, level: int = 1):
         self.level = level
         self.state: GameState | None = None
 
     # ------------------------------------------------------------------
     # API principale
     # ------------------------------------------------------------------
+    def reset(self):
+        """
+        Réinitialise l'état de jeu.
 
-    def reset(self) -> GameState:
+        - Si aucune partie n'est en cours ou après un GAME OVER :
+          nouvelle partie (niveau 1, round 1, score 0, vies reset).
+
+        - Si le round précédent est terminé (round_complete=True, sans game_over) :
+          on avance au round suivant. Après le round 4, on passe
+          au niveau suivant et on revient au round 1.
+          Le score et les vies sont conservés.
         """
-        Réinitialise la partie / le round et renvoie le nouvel état.
-        """
+        previous_state = self.state
+
+        # Cas 1 : aucune partie encore, ou game over -> nouvelle partie
+        if previous_state is None or previous_state.game_over:
+            level = 1
+            round_ = 1
+            score = 0
+            lives = config.START_LIVES
+
+        # Cas 2 : round terminé sans game over -> nouveau round / niveau
+        elif previous_state.round_complete and not previous_state.game_over:
+            level = previous_state.level
+            round_ = previous_state.round
+
+            if round_ < 4:
+                round_ += 1
+            else:
+                # fin du 4ᵉ round : on passe au niveau suivant, round 1
+                level += 1
+                round_ = 1
+
+            score = previous_state.score
+            lives = previous_state.lives
+
+        # Cas de secours : on repart sur une nouvelle partie
+        else:
+            level = 1
+            round_ = 1
+            score = 0
+            lives = config.START_LIVES
+
+        self.level = level  # on garde self.level cohérent
+
+        # Nouvelle pyramide pour le round courant
         grid = create_initial_grid()
-        qbert_pos = (0, 0)  # sommet de la pyramide
+        qbert_pos = (0, 0)  # sommet
 
-        # Pour l'instant : un œuf de Coily au sommet.
         enemies = [Enemy(row=0, col=0, type="coily_egg")]
-
-        # Deux disques : un à gauche, un à droite, sur l’avant-dernière rangée.
-        discs = [
-            Disc(row=GRID_HEIGHT - 2, side="left"),
-            Disc(row=GRID_HEIGHT - 2, side="right"),
-        ]
+        discs = self._create_discs_for_round(level, round_)
 
         self.state = GameState(
             grid=grid,
             qbert_pos=qbert_pos,
-            level=self.level,
-            score=0,
-            lives=config.START_LIVES,
+            level=level,
+            round=round_,
+            score=score,
+            lives=lives,
             enemies=enemies,
             discs=discs,
         )
         return self.state
 
-    def step(self, action: str) -> tuple[GameState, int, bool, dict]:
+    def _create_discs_for_round(self, level: int, round_: int) -> list[Disc]:
+        """
+        Crée la liste des disques en fonction du niveau et du round.
+        Implémentation fidèle pour le level 1, approximation simple pour les suivants.
+        """
+        discs: list[Disc] = []
+
+        # Level 1 : d'après le tableau arcade
+        if level == 1:
+            if round_ in (1, 2, 4):
+                # 2 disques
+                discs.append(Disc(row=GRID_HEIGHT - 2, side="left"))
+                discs.append(Disc(row=GRID_HEIGHT - 2, side="right"))
+            elif round_ == 3:
+                # 1 disque (on le met à gauche pour l'instant)
+                discs.append(Disc(row=GRID_HEIGHT - 2, side="left"))
+            return discs
+
+        # Niveaux > 1 : par défaut, on met 2 disques (simple)
+        discs.append(Disc(row=GRID_HEIGHT - 2, side="left"))
+        discs.append(Disc(row=GRID_HEIGHT - 2, side="right"))
+        return discs
+
+    def _get_round_bonus(self, level: int, round_: int) -> int:
+        """
+        Bonus de fin de round d'après le tableau arcade :
+
+        Level 1 : 1000, 1250, 1500, 1750
+        Level 2 : 2000, 2250, 2500, 2750
+        Level 3 : 3000, 3250, 3500, 3750
+        Level 4 : 4000, 4250, 4500, 4750
+        Level 5+ : 5000 (quel que soit le round)
+        """
+        if level >= 5:
+            return 5000
+        # niveau 1..4
+        base = 1000 * level
+        # round : 1 -> +0, 2 -> +250, 3 -> +500, 4 -> +750
+        return base + 250 * (round_ - 1)
+    
+    def step(self, action: str):
         """
         Avance le jeu d'un "pas".
         - action = mouvement de Q*bert ("up_left", etc.)
@@ -135,7 +211,7 @@ class QbertEnv:
     # Méthodes internes : Q*bert
     # ------------------------------------------------------------------
 
-    def _handle_fall(self, state: GameState) -> int:
+    def _handle_fall(self, state: GameState):
         """
         Gère la chute de Q*bert en dehors de la pyramide.
         Retourne la pénalité associée.
@@ -151,7 +227,7 @@ class QbertEnv:
 
         return reward
 
-    def _move_qbert(self, pos: Tuple[int, int], action: str) -> tuple[int, int]:
+    def _move_qbert(self, pos: Tuple[int, int], action: str):
         """
         Traduit une action en déplacement (row, col) pour Q*bert.
         """
@@ -166,7 +242,7 @@ class QbertEnv:
             return row + 1, col + 1
         return row, col
 
-    def _is_valid_position(self, row: int, col: int) -> bool:
+    def _is_valid_position(self, row: int, col: int):
         """
         Indique si la position (row, col) se trouve sur la pyramide.
         """
@@ -176,7 +252,7 @@ class QbertEnv:
             return False
         return True
 
-    def _apply_jump_on_cube(self, state: GameState, row: int, col: int) -> int:
+    def _apply_jump_on_cube(self, state: GameState, row: int, col: int):
         """
         Applique les règles de changement de couleur selon le niveau.
         Retourne le reward gagné pour ce saut (points pour les cubes).
@@ -222,7 +298,7 @@ class QbertEnv:
 
         return reward
 
-    def _all_cubes_final(self, state: GameState) -> bool:
+    def _all_cubes_final(self, state: GameState):
         """
         Retourne True si tous les cubes sont en état FINAL.
         """
@@ -232,28 +308,47 @@ class QbertEnv:
                     return False
         return True
 
-    def _maybe_complete_round(self, state: GameState) -> int:
+    def _maybe_complete_round(self, state: GameState):
         """
         Si tous les cubes sont final et que le round n'est pas encore marqué
         comme terminé, met fin au round et ajoute le bonus correspondant.
-        Retourne la récompense associée (0 ou 500).
+        Retourne la récompense associée (0 ou bonus).
         """
         if state.round_complete:
             return 0
 
         if self._all_cubes_final(state):
             state.round_complete = True
-            state.score += 500
-            return 500
+            bonus = self._get_round_bonus(state.level, state.round)
+            state.score += bonus
+            return bonus
 
         return 0
+    def _allowed_random_enemies(self, level: int, round_: int) -> set[str]:
+        """
+        Renvoie l'ensemble des types d'ennemis qui peuvent apparaître
+        aléatoirement pour un (niveau, round) donné.
+        """
+        if level == 1:
+            if round_ in (1, 2):
+                # Round 1 & 2 : Red Balls, Coily (Coily géré à part)
+                return {"red_ball"}
+            elif round_ == 3:
+                # Coily, Green Ball, Ugg/Wrong-Way, Slick/Sam
+                return {"green_ball", "ugg", "wrong_way", "slick", "sam"}
+            elif round_ == 4:
+                # Red Balls, Coily, Green Ball, Slick/Sam
+                return {"red_ball", "green_ball", "slick", "sam"}
+
+        # Niveaux supérieurs : tous les ennemis sont possibles
+        return {"red_ball", "green_ball", "slick", "sam", "ugg", "wrong_way"}
 
     def _check_disc_use(
         self,
         state: GameState,
         old_pos: tuple[int, int],
         action: str,
-    ) -> bool:
+    ):
         """
         Vérifie si Q*bert saute sur un disque.
         Si oui :
@@ -292,12 +387,18 @@ class QbertEnv:
     # Gestion des ennemis
     # ------------------------------------------------------------------
 
-    def _update_enemies(self, state: GameState) -> int:
+    def _update_enemies(self, state: GameState):
         """
         Met à jour tous les ennemis et retourne une récompense éventuelle
         (par exemple quand Coily tombe dans le vide).
         """
         reward = 0
+
+        # Si la boule verte a été attrapée récemment, on gèle les ennemis :
+        # aucun déplacement ni nouveau spawn tant que freeze_timer > 0.
+        if state.freeze_timer > 0:
+            state.freeze_timer -= 1
+            return reward
 
         for enemy in state.enemies:
             if not enemy.active:
@@ -313,6 +414,10 @@ class QbertEnv:
                 self._update_green_ball(enemy, state)
             elif enemy.type in ("slick", "sam"):
                 self._update_slick_sam(enemy, state)
+            elif enemy.type == "ugg":
+                self._update_ugg(enemy, state)
+            elif enemy.type == "wrong_way":
+                self._update_wrong_way(enemy, state)
 
         # Si aucun Coily actif (œuf ou serpent) et que la manche continue,
         # on respawn un œuf.
@@ -327,22 +432,30 @@ class QbertEnv:
         ):
             state.enemies.append(Enemy(row=0, col=0, type="coily_egg"))
 
-        # Occasionnellement, on fait apparaître des boules et Slick/Sam
-        # en haut de la pyramide.
+        # Occasionnellement, on fait apparaître des boules, Slick/Sam
+        # et Ugg/Wrong-Way, selon le (niveau, round).
         if not state.round_complete and not state.game_over:
+            allowed = self._allowed_random_enemies(state.level, state.round)
             r = random.random()
-            if r < 0.05:  # ~5% de chance pour une boule rouge
+
+            if "red_ball" in allowed and r < 0.05:
                 state.enemies.append(Enemy(row=0, col=0, type="red_ball"))
-            elif r < 0.07:  # ~2% pour une boule verte
+            elif "green_ball" in allowed and r < 0.07:
                 state.enemies.append(Enemy(row=0, col=0, type="green_ball"))
-            elif r < 0.09:  # ~2% pour Slick
+            elif "slick" in allowed and r < 0.09:
                 state.enemies.append(Enemy(row=0, col=0, type="slick"))
-            elif r < 0.11:  # ~2% pour Sam
+            elif "sam" in allowed and r < 0.11:
                 state.enemies.append(Enemy(row=0, col=0, type="sam"))
+            elif "ugg" in allowed and r < 0.13:
+                state.enemies.append(Enemy(row=GRID_HEIGHT - 1, col=0, type="ugg"))
+            elif "wrong_way" in allowed and r < 0.15:
+                state.enemies.append(
+                    Enemy(row=GRID_HEIGHT - 1, col=GRID_HEIGHT - 1, type="wrong_way")
+                )
 
         return reward
 
-    def _update_slick_sam(self, enemy: Enemy, state: GameState) -> None:
+    def _update_slick_sam(self, enemy: Enemy, state: GameState):
         """
         Déplacement de Slick & Sam : ils descendent la pyramide
         et re-colorent les cubes vers l'état précédent.
@@ -370,7 +483,7 @@ class QbertEnv:
         if enemy.row >= GRID_HEIGHT - 1:
             enemy.active = False
 
-    def _update_red_ball(self, enemy: Enemy, state: GameState) -> None:
+    def _update_red_ball(self, enemy: Enemy, state: GameState):
         """
         Fait tomber une boule rouge dans la pyramide.
         Elle descend d'une rangée, en restant dans la pyramide si possible.
@@ -392,7 +505,7 @@ class QbertEnv:
         if enemy.row >= GRID_HEIGHT - 1:
             enemy.active = False
 
-    def _update_green_ball(self, enemy: Enemy, state: GameState) -> None:
+    def _update_green_ball(self, enemy: Enemy, state: GameState):
         """
         Fait tomber une boule verte dans la pyramide, comme une boule rouge.
         """
@@ -412,7 +525,7 @@ class QbertEnv:
         if enemy.row >= GRID_HEIGHT - 1:
             enemy.active = False
 
-    def _update_coily_egg(self, enemy: Enemy, state: GameState) -> None:
+    def _update_coily_egg(self, enemy: Enemy, state: GameState):
         """
         Fait descendre l'oeuf dans la pyramide.
         Ici : descente en diagonale droite jusqu'en bas, puis transformation.
@@ -425,7 +538,7 @@ class QbertEnv:
             # transformation en serpent
             enemy.type = "coily_snake"
 
-    def _update_coily_snake(self, enemy: Enemy, state: GameState) -> int:
+    def _update_coily_snake(self, enemy: Enemy, state: GameState):
         """
         Déplace Coily (serpent) vers Q*bert.
         Si le déplacement mène hors de la pyramide, Coily tombe dans le vide :
@@ -462,13 +575,13 @@ class QbertEnv:
     # Collisions
     # ------------------------------------------------------------------
 
-    def _check_enemy_collision(self, state: GameState) -> bool:
+    def _check_enemy_collision(self, state: GameState):
         """
         Retourne True si un ennemi actif occupe la même case que Q*bert.
         """
         return self._get_colliding_enemy(state) is not None
 
-    def _get_colliding_enemy(self, state: GameState) -> Enemy | None:
+    def _get_colliding_enemy(self, state: GameState):
         """
         Renvoie l'ennemi qui collide avec Q*bert, ou None si aucun.
         """
@@ -478,7 +591,7 @@ class QbertEnv:
                 return enemy
         return None
 
-    def _apply_enemy_collision(self, state: GameState) -> int:
+    def _apply_enemy_collision(self, state: GameState):
         """
         Applique les effets d'une collision éventuelle entre Q*bert
         et un ennemi (mort, bonus, etc.). Retourne le reward associé.
@@ -488,13 +601,15 @@ class QbertEnv:
             return 0
 
         # ennemis mortels
-        if enemy.type in ("coily_snake", "red_ball"):
+        if enemy.type in ("coily_snake", "red_ball", "ugg", "wrong_way"):
             return self._handle_fall(state)
 
-        # boule verte bénéfique : bonus de score et disparition
+        # boule verte bénéfique : bonus de score, disparition et freeze temporaire des ennemis
         if enemy.type == "green_ball":
             enemy.active = False
             state.score += 100
+            # pendant quelques steps d'update_ennemis, on gèle tous les ennemis
+            state.freeze_timer = 5  # valeur à ajuster selon le feeling (~durée du freeze)
             return 100
 
         # Slick & Sam : Q*bert les attrape, bonus de score
@@ -504,3 +619,36 @@ class QbertEnv:
             return 300
 
         return 0
+    def _update_ugg(self, enemy: Enemy, state: GameState):
+        """
+        Déplacement simple de Ugg : remonte le bord gauche de la pyramide.
+        """
+        if not enemy.active:
+            return
+
+        new_row = enemy.row - 1
+        new_col = enemy.col  # reste sur le bord gauche (col = 0)
+
+        if not self._is_valid_position(new_row, new_col):
+            enemy.active = False
+            return
+
+        enemy.row = new_row
+        enemy.col = new_col
+
+    def _update_wrong_way(self, enemy: Enemy, state: GameState):
+        """
+        Déplacement simple de Wrong-way : remonte le bord droit de la pyramide.
+        """
+        if not enemy.active:
+            return
+
+        new_row = enemy.row - 1
+        new_col = enemy.col - 1  # suit le bord droit (col == row)
+
+        if not self._is_valid_position(new_row, new_col):
+            enemy.active = False
+            return
+
+        enemy.row = new_row
+        enemy.col = new_col

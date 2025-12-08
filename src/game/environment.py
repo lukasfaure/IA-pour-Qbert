@@ -195,7 +195,7 @@ class QbertEnv:
         reward += self._apply_jump_on_cube(state, new_row, new_col)
 
         # 4) petite pénalité par saut (pour éviter le spam)
-        reward -= 1
+        reward -= 0.2
 
         # 5) collisions avec les ennemis déjà présents sur la pyramide
         reward += self._apply_enemy_collision(state)
@@ -216,7 +216,7 @@ class QbertEnv:
         Gère la chute de Q*bert en dehors de la pyramide.
         Retourne la pénalité associée.
         """
-        reward = -1000  # grosse pénalité pour la chute
+        reward = -300   # grosse pénalité pour la chute
 
         state.lives -= 1
         if state.lives <= 0:

@@ -24,7 +24,12 @@ class QbertEnv:
     """
 
     def __init__(self, level: int = 1):
+        # auto_update_enemies : si True, les ennemis sont mis à jour à chaque
+        # appel de step() (utile pour l'entraînement). Dans la démo Pygame
+        # on peut désactiver cette option pour piloter les updates via un
+        # timer séparé et éviter les doubles updates.
         self.level = level
+        self.auto_update_enemies = True
         self.state: GameState | None = None
 
     # ------------------------------------------------------------------
@@ -168,6 +173,13 @@ class QbertEnv:
         # ------------------------------------------------------------------
         # Cas standard : Q*bert se déplace
         # ------------------------------------------------------------------
+        # Optionnellement, on met à jour les ennemis avant le mouvement du
+        # joueur (utile pendant l'entraînement pour que l'agent observe
+        # des ennemis dynamiques). En démo Pygame, on peut désactiver cela
+        # et piloter les updates via des évènements.
+        if self.auto_update_enemies:
+            reward += self._update_enemies(state)
+
         old_pos = state.qbert_pos
         new_row, new_col = self._move_qbert(old_pos, action)
 
@@ -216,7 +228,9 @@ class QbertEnv:
         Gère la chute de Q*bert en dehors de la pyramide.
         Retourne la pénalité associée.
         """
-        reward = -300   # grosse pénalité pour la chute
+        # Grosse pénalité pour encourager l'agent à éviter les chutes/contacts
+        # avec ennemis mortels.
+        reward = -500
 
         state.lives -= 1
         if state.lives <= 0:
@@ -264,19 +278,21 @@ class QbertEnv:
         if state.level == 1:
             if current != CUBE_STATE_FINAL:
                 state.grid[row][col] = CUBE_STATE_FINAL
-                reward += 25
-                state.score += 25
+                # Augmentation de la récompense locale pour encourager
+                # l'agent à colorier toutes les cases.
+                reward += 50
+                state.score += 50
 
         # LEVEL 2 : START -> INTERMEDIATE -> FINAL
         elif state.level == 2:
             if current == CUBE_STATE_START:
                 state.grid[row][col] = CUBE_STATE_INTERMEDIATE
-                reward += 25
-                state.score += 25
+                reward += 50
+                state.score += 50
             elif current == CUBE_STATE_INTERMEDIATE:
                 state.grid[row][col] = CUBE_STATE_FINAL
-                reward += 25
-                state.score += 25
+                reward += 50
+                state.score += 50
             # sur FINAL : rien
 
         # LEVEL 3+ :
@@ -284,12 +300,12 @@ class QbertEnv:
         else:
             if current == CUBE_STATE_START:
                 state.grid[row][col] = CUBE_STATE_INTERMEDIATE
-                reward += 25
-                state.score += 25
+                reward += 50
+                state.score += 50
             elif current == CUBE_STATE_INTERMEDIATE:
                 state.grid[row][col] = CUBE_STATE_FINAL
-                reward += 25
-                state.score += 25
+                reward += 50
+                state.score += 50
             elif current == CUBE_STATE_FINAL:
                 # cube régresse vers l'état intermédiaire
                 state.grid[row][col] = CUBE_STATE_INTERMEDIATE

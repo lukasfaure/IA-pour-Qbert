@@ -1,4 +1,3 @@
-
 FPS = 60
 
 # Pyramide: 7 rangées => 28 cubes
@@ -18,4 +17,4 @@ COLOR_OUTLINE = (20, 20, 40)
 
 # Paramètres jeu
 START_LEVEL = 1
-START_LIVES = 3
+START_LIVES = 200

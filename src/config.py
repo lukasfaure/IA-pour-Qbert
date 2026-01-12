@@ -17,4 +17,4 @@ COLOR_OUTLINE = (20, 20, 40)
 
 # Paramètres jeu
 START_LEVEL = 1
-START_LIVES = 200
+START_LIVES = 3

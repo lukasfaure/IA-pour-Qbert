@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from collections import deque
 from typing import Tuple
 
 import config
@@ -30,7 +31,13 @@ class QbertEnv:
         # timer séparé et éviter les doubles updates.
         self.level = level
         self.auto_update_enemies = True
+        self.enemy_update_skip = 1
+        self.enemy_spawn_multiplier = 1.0
         self.state: GameState | None = None
+        self.prev_qbert_pos: tuple[int, int] | None = None
+        self._enemy_step_counter = 0
+        self.recent_positions = deque(maxlen=6)
+        self.visited_positions: set[tuple[int, int]] = set()
 
     # ------------------------------------------------------------------
     # API principale
@@ -97,6 +104,11 @@ class QbertEnv:
             enemies=enemies,
             discs=discs,
         )
+        self.prev_qbert_pos = None
+        self._enemy_step_counter = 0
+        self.recent_positions = deque(maxlen=6)
+        self.visited_positions = {qbert_pos}
+        self.recent_positions.append(qbert_pos)
         return self.state
 
     def _create_discs_for_round(self, level: int, round_: int) -> list[Disc]:
@@ -177,10 +189,18 @@ class QbertEnv:
         # joueur (utile pendant l'entraînement pour que l'agent observe
         # des ennemis dynamiques). En démo Pygame, on peut désactiver cela
         # et piloter les updates via des évènements.
-        if self.auto_update_enemies:
-            reward += self._update_enemies(state)
-
         old_pos = state.qbert_pos
+        if self.auto_update_enemies:
+            self._enemy_step_counter += 1
+            skip = max(1, int(self.enemy_update_skip))
+            if self._enemy_step_counter % skip == 0:
+                reward += self._update_enemies(state)
+                reward += self._apply_enemy_collision(state)
+                if state.game_over or state.qbert_pos != old_pos:
+                    done = state.round_complete or state.game_over
+                    self.state = state
+                    self.prev_qbert_pos = None
+                    return state, reward, done, {"event": "enemy_collision"}
         new_row, new_col = self._move_qbert(old_pos, action)
 
         # 1) Q*bert saute hors de la pyramide ?
@@ -192,22 +212,49 @@ class QbertEnv:
                 reward -= 1
                 done = state.round_complete or state.game_over
                 self.state = state
+                self.prev_qbert_pos = None
+                self.recent_positions = deque(maxlen=6)
+                self.recent_positions.append(state.qbert_pos)
+                self.visited_positions.add(state.qbert_pos)
                 return state, reward, done, {"event": "disc"}
 
             # sinon, Q*bert tombe dans le vide
             reward += self._handle_fall(state)
             done = state.game_over  # fin de partie si plus de vie
             self.state = state
+            self.prev_qbert_pos = None
             return state, reward, done, {"event": "fall"}
 
         # 2) déplacement normal dans la pyramide
+        prev_dist = self._nearest_uncolored_distance(state, old_pos)
+        prev_final = self._count_final_cubes(state)
         state.qbert_pos = (new_row, new_col)
+        if self.prev_qbert_pos is not None and (new_row, new_col) == self.prev_qbert_pos:
+            reward -= 3
+        if (new_row, new_col) in self.recent_positions:
+            reward -= 2
+        else:
+            if (new_row, new_col) not in self.visited_positions:
+                reward += 1.0
+                self.visited_positions.add((new_row, new_col))
+        self.recent_positions.append((new_row, new_col))
 
         # 3) changement de couleur du cube selon le niveau
         reward += self._apply_jump_on_cube(state, new_row, new_col)
+        new_final = self._count_final_cubes(state)
+        delta_final = new_final - prev_final
+        if delta_final != 0:
+            reward += delta_final * 100
 
         # 4) petite pénalité par saut (pour éviter le spam)
-        reward -= 0.2
+        reward -= 0.1
+
+        # 4b) shaping : se rapprocher d'un cube non final
+        new_dist = self._nearest_uncolored_distance(state, state.qbert_pos)
+        if new_dist < prev_dist:
+            reward += 1.0
+        elif new_dist > prev_dist:
+            reward -= 1.0
 
         # 5) collisions avec les ennemis déjà présents sur la pyramide
         reward += self._apply_enemy_collision(state)
@@ -217,6 +264,7 @@ class QbertEnv:
 
         done = state.round_complete or state.game_over
         self.state = state
+        self.prev_qbert_pos = old_pos
         return state, reward, done, {}
 
     # ------------------------------------------------------------------
@@ -228,9 +276,9 @@ class QbertEnv:
         Gère la chute de Q*bert en dehors de la pyramide.
         Retourne la pénalité associée.
         """
-        # Grosse pénalité pour encourager l'agent à éviter les chutes/contacts
-        # avec ennemis mortels.
-        reward = -500
+        # Pénalité pour encourager l'agent à éviter les chutes/contacts
+        # avec ennemis mortels, sans écraser tout le signal de récompense.
+        reward = -250
 
         state.lives -= 1
         if state.lives <= 0:
@@ -238,6 +286,9 @@ class QbertEnv:
         else:
             # respawn au sommet sans modifier la grille
             state.qbert_pos = (0, 0)
+            self.recent_positions = deque(maxlen=6)
+            self.recent_positions.append(state.qbert_pos)
+            self.visited_positions.add(state.qbert_pos)
 
         return reward
 
@@ -273,6 +324,7 @@ class QbertEnv:
         """
         current = state.grid[row][col]
         reward = 0
+        changed = False
 
         # LEVEL 1 : un seul saut -> final
         if state.level == 1:
@@ -282,17 +334,20 @@ class QbertEnv:
                 # l'agent à colorier toutes les cases.
                 reward += 50
                 state.score += 50
+                changed = True
 
         # LEVEL 2 : START -> INTERMEDIATE -> FINAL
         elif state.level == 2:
             if current == CUBE_STATE_START:
                 state.grid[row][col] = CUBE_STATE_INTERMEDIATE
-                reward += 50
-                state.score += 50
+                reward += 20
+                state.score += 20
+                changed = True
             elif current == CUBE_STATE_INTERMEDIATE:
                 state.grid[row][col] = CUBE_STATE_FINAL
                 reward += 50
                 state.score += 50
+                changed = True
             # sur FINAL : rien
 
         # LEVEL 3+ :
@@ -300,19 +355,39 @@ class QbertEnv:
         else:
             if current == CUBE_STATE_START:
                 state.grid[row][col] = CUBE_STATE_INTERMEDIATE
-                reward += 50
-                state.score += 50
+                reward += 20
+                state.score += 20
+                changed = True
             elif current == CUBE_STATE_INTERMEDIATE:
                 state.grid[row][col] = CUBE_STATE_FINAL
                 reward += 50
                 state.score += 50
+                changed = True
             elif current == CUBE_STATE_FINAL:
                 # cube régresse vers l'état intermédiaire
                 state.grid[row][col] = CUBE_STATE_INTERMEDIATE
                 # tu peux ajouter une pénalité si tu veux :
                 # reward -= 5
+                changed = True
+
+        if not changed:
+            reward -= 0.5
 
         return reward
+
+    def _nearest_uncolored_distance(self, state: GameState, pos: tuple[int, int]) -> int:
+        """
+        Distance Manhattan vers le cube non final le plus proche.
+        """
+        pr, pc = pos
+        best = None
+        for r, row in enumerate(state.grid):
+            for c, value in enumerate(row):
+                if value != CUBE_STATE_FINAL:
+                    d = abs(r - pr) + abs(c - pc)
+                    if best is None or d < best:
+                        best = d
+        return best if best is not None else 0
 
     def _all_cubes_final(self, state: GameState):
         """
@@ -323,6 +398,17 @@ class QbertEnv:
                 if value != CUBE_STATE_FINAL:
                     return False
         return True
+
+    def _count_final_cubes(self, state: GameState) -> int:
+        """
+        Compte le nombre de cubes en état FINAL.
+        """
+        count = 0
+        for row in state.grid:
+            for value in row:
+                if value == CUBE_STATE_FINAL:
+                    count += 1
+        return count
 
     def _maybe_complete_round(self, state: GameState):
         """
@@ -337,7 +423,7 @@ class QbertEnv:
             state.round_complete = True
             bonus = self._get_round_bonus(state.level, state.round)
             state.score += bonus
-            return bonus
+            return bonus + 3000
 
         return 0
     def _allowed_random_enemies(self, level: int, round_: int) -> set[str]:
@@ -453,18 +539,19 @@ class QbertEnv:
         if not state.round_complete and not state.game_over:
             allowed = self._allowed_random_enemies(state.level, state.round)
             r = random.random()
+            spawn_mult = max(0.0, min(self.enemy_spawn_multiplier, 1.0))
 
-            if "red_ball" in allowed and r < 0.05:
+            if "red_ball" in allowed and r < 0.05 * spawn_mult:
                 state.enemies.append(Enemy(row=0, col=0, type="red_ball"))
-            elif "green_ball" in allowed and r < 0.07:
+            elif "green_ball" in allowed and r < 0.07 * spawn_mult:
                 state.enemies.append(Enemy(row=0, col=0, type="green_ball"))
-            elif "slick" in allowed and r < 0.09:
+            elif "slick" in allowed and r < 0.09 * spawn_mult:
                 state.enemies.append(Enemy(row=0, col=0, type="slick"))
-            elif "sam" in allowed and r < 0.11:
+            elif "sam" in allowed and r < 0.11 * spawn_mult:
                 state.enemies.append(Enemy(row=0, col=0, type="sam"))
-            elif "ugg" in allowed and r < 0.13:
+            elif "ugg" in allowed and r < 0.13 * spawn_mult:
                 state.enemies.append(Enemy(row=GRID_HEIGHT - 1, col=0, type="ugg"))
-            elif "wrong_way" in allowed and r < 0.15:
+            elif "wrong_way" in allowed and r < 0.15 * spawn_mult:
                 state.enemies.append(
                     Enemy(row=GRID_HEIGHT - 1, col=GRID_HEIGHT - 1, type="wrong_way")
                 )
@@ -564,27 +651,43 @@ class QbertEnv:
         qr, qc = state.qbert_pos
         er, ec = enemy.row, enemy.col
 
-        # se rapprocher verticalement
-        if qr > er:
-            er += 1
-        elif qr < er:
-            er -= 1
+        
+        # 1) Petite chance de "hésiter" (ne pas bouger) => Coily moins oppressant.
+        if random.random() < 0.15:
+            return 0
 
-        # se rapprocher horizontalement
+        # 2) Coily ne fait qu'UN seul pas par update (au lieu de row + col).
+        # On choisit un mouvement qui réduit la distance de Manhattan si possible.
+        candidates: list[tuple[int, int]] = []
+
+        # mouvement vertical (vers Q*bert)
+        if qr > er:
+            candidates.append((er + 1, ec))
+        elif qr < er:
+            candidates.append((er - 1, ec))
+
+        # mouvement horizontal (vers Q*bert)
         if qc > ec:
-            ec += 1
+            candidates.append((er, ec + 1))
         elif qc < ec:
-            ec -= 1
+            candidates.append((er, ec - 1))
+
+        # Si pas de candidat (déjà sur la même case), on ne bouge pas.
+        if not candidates:
+            return 0
+
+        # Choix aléatoire entre vertical/horizontal si les deux sont possibles.
+        new_er, new_ec = random.choice(candidates)
 
         # vérifier si la nouvelle position est encore valide
-        if not self._is_valid_position(er, ec):
+        if not self._is_valid_position(new_er, new_ec):
             # Coily tombe dans le vide
             enemy.active = False
             state.score += 500
             return 500
 
         # sinon, on met simplement à jour sa position
-        enemy.row, enemy.col = er, ec
+        enemy.row, enemy.col = new_er, new_ec
         return 0
 
     # ------------------------------------------------------------------

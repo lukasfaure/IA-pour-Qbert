@@ -1,7 +1,7 @@
-from typing import Tuple
+from typing import List, Tuple
 
 from game.state import GameState
-from game.constants import CUBE_STATE_FINAL
+from game.constants import CUBE_STATE_FINAL, GRID_HEIGHT
 
 
 def _count_final_cubes(state: GameState) -> int:
@@ -148,3 +148,100 @@ def extract_state(state: GameState) -> Tuple[int, ...]:
         qr, qc, final_bin, dist_bin, dr_code, dc_code,
         valid_ul, valid_ur, valid_dl, valid_dr, nearest_deadly
     )
+
+
+def _normalize_pos(value: int) -> float:
+    if GRID_HEIGHT <= 1:
+        return 0.0
+    return value / float(GRID_HEIGHT - 1)
+
+
+def extract_state_dqn(state: GameState, max_enemies: int = 6) -> Tuple[float, ...]:
+    """
+    Etat plus riche pour le DQN.
+    - grille complete (28 cubes) normalisee
+    - position de Q*bert
+    - avancement (ratio cubes finalises)
+    - informations sur ennemis et disques
+    - niveau, round, vies, freeze timer
+    """
+    features: List[float] = []
+
+    total_cubes = sum(len(row) for row in state.grid)
+    final_ratio = _count_final_cubes(state) / total_cubes if total_cubes else 0.0
+
+    for row in state.grid:
+        for v in row:
+            features.append(v / 2.0)
+
+    qr, qc = state.qbert_pos
+    features.extend([_normalize_pos(qr), _normalize_pos(qc)])
+    features.append(final_ratio)
+
+    def is_valid_move(row: int, col: int, action: str) -> float:
+        if action == "up_left":
+            nr, nc = row - 1, col - 1
+        elif action == "up_right":
+            nr, nc = row - 1, col
+        elif action == "down_left":
+            nr, nc = row + 1, col
+        else:  # down_right
+            nr, nc = row + 1, col + 1
+
+        if nr < 0 or nr >= len(state.grid):
+            return 0.0
+        if nc < 0 or nc > nr:
+            return 0.0
+        return 1.0
+
+    features.extend(
+        [
+            is_valid_move(qr, qc, "up_left"),
+            is_valid_move(qr, qc, "up_right"),
+            is_valid_move(qr, qc, "down_left"),
+            is_valid_move(qr, qc, "down_right"),
+        ]
+    )
+
+    level_norm = min(state.level, 5) / 5.0
+    round_norm = min(state.round, 4) / 4.0
+    lives_norm = min(state.lives, 5) / 5.0
+    freeze_norm = min(state.freeze_timer, 10) / 10.0
+    features.extend([level_norm, round_norm, lives_norm, freeze_norm])
+
+    type_map = {
+        "coily_egg": 0,
+        "coily_snake": 1,
+        "red_ball": 2,
+        "green_ball": 3,
+        "slick": 4,
+        "sam": 5,
+        "ugg": 6,
+        "wrong_way": 7,
+    }
+    max_type = max(type_map.values()) or 1
+
+    active_enemies = [e for e in state.enemies if e.active]
+    active_enemies.sort(key=lambda e: abs(e.row - qr) + abs(e.col - qc))
+
+    for e in active_enemies[:max_enemies]:
+        row_norm = _normalize_pos(e.row)
+        col_norm = _normalize_pos(e.col)
+        type_norm = type_map.get(e.type, 0) / float(max_type)
+        features.extend([1.0, row_norm, col_norm, type_norm])
+
+    for _ in range(max_enemies - len(active_enemies)):
+        features.extend([0.0, 0.0, 0.0, 0.0])
+
+    left_disc = next((d for d in state.discs if d.side == "left"), None)
+    right_disc = next((d for d in state.discs if d.side == "right"), None)
+
+    def _disc_features(disc):
+        if disc is None:
+            return [0.0, 0.0, 0.0]
+        return [1.0, _normalize_pos(disc.row), 1.0 if disc.active else 0.0]
+
+    features.extend(_disc_features(left_disc))
+    features.extend(_disc_features(right_disc))
+
+    return tuple(features)

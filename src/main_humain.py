@@ -33,6 +33,7 @@ def main() -> None:
     clock = pygame.time.Clock()
 
     env = QbertEnv(level=1)
+    env.auto_update_enemies = False
     state = env.reset()
     view = PygameView(screen)
 

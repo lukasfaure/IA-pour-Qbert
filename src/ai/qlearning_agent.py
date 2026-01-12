@@ -45,17 +45,31 @@ class QLearningAgent(Agent):
         if state not in self.q:
             self.q[state] = [0.0 for _ in range(self.n_actions)]
 
-    def act(self, state: State) -> int:
-        """Choix d'action eps-greedy."""
-        self._ensure_state(state)
-        # Exploration
-        if random.random() < self.epsilon:
-            return random.randint(0, self.n_actions - 1)
+    def act(
+        self,
+        state: State,
+        greedy: bool = False,
+        valid_actions: list[int] | None = None,
+    ) -> int:
+        """Choix d'action eps-greedy.
 
-        # Exploitation
+        Parameters
+        ----------
+        greedy: si True, ignore l'exploration et joue 100% greedy.
+        """
+        self._ensure_state(state)
+
+        actions = valid_actions if valid_actions else list(range(self.n_actions))
+
+        # Exploration (désactivée en mode greedy)
+        if (not greedy) and (random.random() < self.epsilon):
+            return random.choice(actions)
+
+        # Exploitation (avec tie-breaking aléatoire)
         q_values = self.q[state]
-        best_action = max(range(self.n_actions), key=lambda a: q_values[a])
-        return best_action
+        max_q = max(q_values[a] for a in actions)
+        best_actions = [a for a in actions if q_values[a] == max_q]
+        return random.choice(best_actions)
 
     def observe(
         self,
@@ -67,7 +81,8 @@ class QLearningAgent(Agent):
     ) -> None:
         """Mise à jour Q-learning."""
         self._ensure_state(state)
-        self._ensure_state(next_state)
+        if not done:
+            self._ensure_state(next_state)
 
         q_sa = self.q[state][action]
         target = reward
@@ -90,7 +105,18 @@ class QLearningAgent(Agent):
         """Sauve la Q-table sur disque (pickle)."""
         p = Path(path)
         with p.open("wb") as f:
-            pickle.dump({"n_actions": self.n_actions, "q": self.q}, f)
+            pickle.dump(
+                {
+                    "n_actions": self.n_actions,
+                    "lr": self.lr,
+                    "gamma": self.gamma,
+                    "epsilon": self.epsilon,
+                    "epsilon_min": self.epsilon_min,
+                    "epsilon_decay": self.epsilon_decay,
+                    "q": self.q,
+                },
+                f,
+            )
 
     @classmethod
     def load(cls, path: str | Path) -> "QLearningAgent":
@@ -99,9 +125,20 @@ class QLearningAgent(Agent):
         with p.open("rb") as f:
             data = pickle.load(f)
 
-        agent = cls(n_actions=data.get("n_actions", 4))
+        agent = cls(
+            n_actions=data.get("n_actions", 4),
+            lr=data.get("lr", 0.05),
+            gamma=data.get("gamma", 0.99),
+            epsilon=data.get("epsilon", 1.0),
+            epsilon_min=data.get("epsilon_min", 0.05),
+            epsilon_decay=data.get("epsilon_decay", 0.999),
+        )
         agent.q = data.get("q", {})
         return agent
+
+    def act_greedy(self, state: State) -> int:
+        """Alias pratique pour jouer sans exploration (évaluation / démo)."""
+        return self.act(state, greedy=True)
 
     def get_q(self, state: State, action: int) -> float:
         """Retourne la valeur Q(s,a) (0.0 si inconnue)."""

@@ -52,7 +52,8 @@ qbert_project/
 │   ├── ai/
 │   │   ├── agent_base.py      # classe abstraite Agent
 │   │   ├── features.py        # extraction d'états pour le Q-learning
-│   │   └── qlearning_agent.py # agent IA principal (Q-learning)
+│   │   ├── qlearning_agent.py # agent IA principal (Q-learning)
+│   │   └── dqn_agent.py       # agent IA deep learning (DQN)
 │   │
 │   └── utils/
 │       ├── logger.py
@@ -63,7 +64,7 @@ qbert_project/
 
 ---
 
-## 🧠 Méthode d’IA utilisée : Q-learning
+## 🧠 Méthodes d’IA utilisées : Q-learning + Deep Q-Network (DQN)
 
 ### 🏗 Représentation de l’état
 
@@ -83,7 +84,10 @@ L’état est compressé pour éviter une explosion combinatoire :
 ### 🎁 Récompenses
 
 
-### ⚙️ Algorithme
+### ⚙️ Algorithmes
+
+- **Q-learning tabulaire** : mise à jour off-policy, stratégie epsilon-greedy.
+- **DQN** : réseau de neurones (MLP), replay buffer, réseau cible, etat riche (grille + entites).
 
 ---
 
@@ -94,6 +98,9 @@ L’état est compressé pour éviter une explosion combinatoire :
 ```bash
 pip install -r requirements.txt
 ```
+
+Remarque : l’agent DQN nécessite `torch` (inclus dans `requirements.txt`). Sur certains OS,
+il peut être nécessaire d’installer une version spécifique (CPU/GPU).
 
 ### 2. Lancer le jeu en mode humain
 
@@ -115,6 +122,16 @@ Contrôles par défaut :
 python src/main_agent.py
 ```
 
+Choisir l’agent :
+
+```bash
+# Q-learning (par défaut)
+python src/main_agent.py --agent qlearning
+
+# DQN (deep learning)
+python src/main_agent.py --agent dqn --episodes 500
+```
+
 Ce script :
 
 1. entraîne l’agent (plusieurs épisodes),
@@ -130,6 +147,3 @@ Ce script :
 
 
 ## 📚 Références
-
-
-

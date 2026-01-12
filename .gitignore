@@ -56,7 +56,7 @@ replays/
 logs/
 *.replay
 *.sav
-
+*.pt
 
 *.db
 

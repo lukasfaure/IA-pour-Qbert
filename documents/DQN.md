@@ -240,7 +240,7 @@ python src/main_agent.py --agent dqn --mode eval --load checkpoints/dqn_reward.b
 ### Démo (jouer un agent sauvegardé)
 
 ```bash
-python src/main_agent.py --agent dqn --mode demo --load checkpoints/dqn_reward.best.pt
+python src/main_agent.py --agent dqn --mode demo --load checkpoints/dqn_speedrun.pt.best
 ```
 
 La démo lance une partie “classique” (progression automatique round → niveau, 3 vies) et s’arrête sur `GAME OVER` (Entrée pour relancer).

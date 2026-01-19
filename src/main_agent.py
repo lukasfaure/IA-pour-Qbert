@@ -4,10 +4,12 @@ from config import WINDOW_WIDTH, WINDOW_HEIGHT, FPS
 from game.environment import QbertEnv, ACTIONS
 from game.pygame_view import PygameView
 from game.constants import CUBE_STATE_FINAL
+from game.audio import AudioManager
 from ai.agent_base import Agent
 from ai.qlearning_agent import QLearningAgent
 from ai.dqn_agent import DQNAgent
 from ai.features import FeatureExtractor, extract_state
+import config
 
 # Les mêmes events que dans main_humain + 1 en plus pour l'agent
 ENEMY_EVENT = pygame.USEREVENT + 1
@@ -335,6 +337,14 @@ def demo_live(agent: Agent, feature_fn, max_episodes: int | None = None) -> None
       - int  : limite le nombre d'épisodes (un épisode = round terminé ou game over)
     """
     pygame.init()
+    audio = AudioManager(
+        enabled=config.AUDIO_ENABLED,
+        music_volume=config.AUDIO_MUSIC_VOLUME,
+        sfx_volume=config.AUDIO_SFX_VOLUME,
+        game_over_delay_ms=config.AUDIO_GAME_OVER_DELAY_MS,
+    )
+    audio.load_default_assets()
+    audio.start_music()
     screen = pygame.display.set_mode((WINDOW_WIDTH, WINDOW_HEIGHT))
     pygame.display.set_caption("Q*bert – Agent IA")
     clock = pygame.time.Clock()
@@ -366,6 +376,7 @@ def demo_live(agent: Agent, feature_fn, max_episodes: int | None = None) -> None
     running = True
     done = False
     done_since_ms: int | None = None
+    done_sfx_played = False
     episodes_played = 0
 
     while running:
@@ -383,6 +394,7 @@ def demo_live(agent: Agent, feature_fn, max_episodes: int | None = None) -> None
                     features = _reset_features(state)
                     done = False
                     done_since_ms = None
+                    done_sfx_played = False
                     pygame.time.set_timer(ENEMY_EVENT, 0)
                     pygame.time.set_timer(AGENT_EVENT, agent_interval_ms)
 
@@ -395,6 +407,13 @@ def demo_live(agent: Agent, feature_fn, max_episodes: int | None = None) -> None
                 if done:
                     episodes_played += 1
                     done_since_ms = pygame.time.get_ticks()
+                    if not done_sfx_played:
+                        if state.game_over:
+                            audio.stop_music()
+                            audio.play_game_over_sequence()
+                        elif state.round_complete:
+                            audio.play_round_complete()
+                        done_sfx_played = True
                     pygame.time.set_timer(ENEMY_EVENT, 0)
                     pygame.time.set_timer(AGENT_EVENT, 0)
 
@@ -406,10 +425,13 @@ def demo_live(agent: Agent, feature_fn, max_episodes: int | None = None) -> None
                 features = _reset_features(state)
                 done = False
                 done_since_ms = None
+                done_sfx_played = False
                 pygame.time.set_timer(ENEMY_EVENT, 0)
                 pygame.time.set_timer(AGENT_EVENT, agent_interval_ms)
+                audio.start_music()
 
         # ---------- AFFICHAGE ----------
+        audio.update()
         view.draw(state)
         clock.tick(FPS)
 

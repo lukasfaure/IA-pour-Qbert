@@ -31,13 +31,16 @@ class QbertEnv:
         # timer séparé et éviter les doubles updates.
         self.level = level
         self.auto_update_enemies = True
-        self.enemy_update_skip = 1
+        self.enemy_update_skip = 2
         self.enemy_spawn_multiplier = 1.0
         self.state: GameState | None = None
         self.prev_qbert_pos: tuple[int, int] | None = None
         self._enemy_step_counter = 0
         self.recent_positions = deque(maxlen=6)
         self.visited_positions: set[tuple[int, int]] = set()
+        self.critical_bonus_awarded: set[tuple[int, int]] = set()
+        self.potential_gamma = 0.99
+        self.total_cubes = GRID_HEIGHT * (GRID_HEIGHT + 1) // 2
 
     # ------------------------------------------------------------------
     # API principale
@@ -104,6 +107,8 @@ class QbertEnv:
             enemies=enemies,
             discs=discs,
         )
+        self.critical_bonus_awarded = set()
+        self._apply_jump_on_cube(self.state, 0, 0)
         self.prev_qbert_pos = None
         self._enemy_step_counter = 0
         self.recent_positions = deque(maxlen=6)
@@ -150,7 +155,19 @@ class QbertEnv:
         base = 1000 * level
         # round : 1 -> +0, 2 -> +250, 3 -> +500, 4 -> +750
         return base + 250 * (round_ - 1)
-    
+
+    def _potential_from_count(self, final_cubes: int) -> float:
+        if self.total_cubes <= 0:
+            return 0.0
+        return (final_cubes / self.total_cubes) * 100.0
+
+    def _potential_shaping(self, prev_potential: float, next_potential: float) -> float:
+        return self.potential_gamma * next_potential - prev_potential
+
+    def _potential_bonus(self, prev_potential: float, state: GameState) -> float:
+        next_potential = self._potential_from_count(self._count_final_cubes(state))
+        return self._potential_shaping(prev_potential, next_potential)
+
     def step(self, action: str):
         """
         Avance le jeu d'un "pas".
@@ -163,6 +180,7 @@ class QbertEnv:
         state = self.state
 
         reward = 0
+        prev_potential = self._potential_from_count(self._count_final_cubes(state))
 
         # ------------------------------------------------------------------
         # Cas particulier : 'noop' -> Q*bert ne bouge pas, mais le monde avance
@@ -177,8 +195,10 @@ class QbertEnv:
 
             # 3) fin de round ?
             reward += self._maybe_complete_round(state)
+            reward += self._potential_bonus(prev_potential, state)
 
             done = state.round_complete or state.game_over
+            reward -= 1.0
             self.state = state
             return state, reward, done, {}
 
@@ -197,7 +217,9 @@ class QbertEnv:
                 reward += self._update_enemies(state)
                 reward += self._apply_enemy_collision(state)
                 if state.game_over or state.qbert_pos != old_pos:
+                    reward += self._potential_bonus(prev_potential, state)
                     done = state.round_complete or state.game_over
+                    reward -= 1.0
                     self.state = state
                     self.prev_qbert_pos = None
                     return state, reward, done, {"event": "enemy_collision"}
@@ -206,11 +228,14 @@ class QbertEnv:
         # 1) Q*bert saute hors de la pyramide ?
         if not self._is_valid_position(new_row, new_col):
             # possibilité d'utiliser un disque
-            if self._check_disc_use(state, old_pos, action):
+            disc_used, coily_bonus = self._check_disc_use(state, old_pos, action)
+            if disc_used:
                 # Q*bert utilise un disque : téléportation au sommet,
                 # pas de changement de couleur de cube, juste un petit coût.
-                reward -= 1
+                reward += coily_bonus
+                reward += self._potential_bonus(prev_potential, state)
                 done = state.round_complete or state.game_over
+                reward -= 1.0
                 self.state = state
                 self.prev_qbert_pos = None
                 self.recent_positions = deque(maxlen=6)
@@ -220,41 +245,59 @@ class QbertEnv:
 
             # sinon, Q*bert tombe dans le vide
             reward += self._handle_fall(state)
+            reward += self._potential_bonus(prev_potential, state)
             done = state.game_over  # fin de partie si plus de vie
+            reward -= 1.0
             self.state = state
             self.prev_qbert_pos = None
             return state, reward, done, {"event": "fall"}
 
         # 2) déplacement normal dans la pyramide
         prev_dist = self._nearest_uncolored_distance(state, old_pos)
+        prev_deadly_dist = self._nearest_deadly_distance(state, old_pos)
         prev_final = self._count_final_cubes(state)
         state.qbert_pos = (new_row, new_col)
         if self.prev_qbert_pos is not None and (new_row, new_col) == self.prev_qbert_pos:
-            reward -= 3
+            reward -= 5.0
         if (new_row, new_col) in self.recent_positions:
-            reward -= 2
+            reward -= 2.0
         else:
             if (new_row, new_col) not in self.visited_positions:
-                reward += 1.0
+                reward += 2.0
                 self.visited_positions.add((new_row, new_col))
         self.recent_positions.append((new_row, new_col))
 
         # 3) changement de couleur du cube selon le niveau
-        reward += self._apply_jump_on_cube(state, new_row, new_col)
+        landing_was_final = state.grid[new_row][new_col] == CUBE_STATE_FINAL
+        reward += self._apply_jump_on_cube(state, new_row, new_col, prev_potential)
+        if landing_was_final:
+            reward -= 1.0
         new_final = self._count_final_cubes(state)
         delta_final = new_final - prev_final
         if delta_final != 0:
-            reward += delta_final * 100
+            reward += delta_final * 40
 
         # 4) petite pénalité par saut (pour éviter le spam)
-        reward -= 0.1
+        reward -= 1.0
 
         # 4b) shaping : se rapprocher d'un cube non final
         new_dist = self._nearest_uncolored_distance(state, state.qbert_pos)
         if new_dist < prev_dist:
-            reward += 1.0
+            reward += 0.5
         elif new_dist > prev_dist:
-            reward -= 1.0
+            reward -= 0.5
+
+        # 4c) shaping : s'éloigner des ennemis mortels quand ils sont proches
+        new_deadly_dist = self._nearest_deadly_distance(state, state.qbert_pos)
+        if (
+            prev_deadly_dist is not None
+            and new_deadly_dist is not None
+            and prev_deadly_dist <= 2
+        ):
+            if new_deadly_dist > prev_deadly_dist:
+                reward += 0.5
+            elif new_deadly_dist < prev_deadly_dist:
+                reward -= 0.5
 
         # 5) collisions avec les ennemis déjà présents sur la pyramide
         reward += self._apply_enemy_collision(state)
@@ -263,6 +306,7 @@ class QbertEnv:
         reward += self._maybe_complete_round(state)
 
         done = state.round_complete or state.game_over
+        reward -= 1.0
         self.state = state
         self.prev_qbert_pos = old_pos
         return state, reward, done, {}
@@ -278,11 +322,12 @@ class QbertEnv:
         """
         # Pénalité pour encourager l'agent à éviter les chutes/contacts
         # avec ennemis mortels, sans écraser tout le signal de récompense.
-        reward = -250
+        reward = -300
 
         state.lives -= 1
         if state.lives <= 0:
             state.game_over = True
+            reward -= 200
         else:
             # respawn au sommet sans modifier la grille
             state.qbert_pos = (0, 0)
@@ -317,7 +362,13 @@ class QbertEnv:
             return False
         return True
 
-    def _apply_jump_on_cube(self, state: GameState, row: int, col: int):
+    def _apply_jump_on_cube(
+        self,
+        state: GameState,
+        row: int,
+        col: int,
+        prev_potential: float | None = None,
+    ) -> float:
         """
         Applique les règles de changement de couleur selon le niveau.
         Retourne le reward gagné pour ce saut (points pour les cubes).
@@ -325,6 +376,7 @@ class QbertEnv:
         current = state.grid[row][col]
         reward = 0
         changed = False
+        critical_positions = {(GRID_HEIGHT - 1, 0), (GRID_HEIGHT - 1, GRID_HEIGHT - 1)}
 
         # LEVEL 1 : un seul saut -> final
         if state.level == 1:
@@ -332,21 +384,21 @@ class QbertEnv:
                 state.grid[row][col] = CUBE_STATE_FINAL
                 # Augmentation de la récompense locale pour encourager
                 # l'agent à colorier toutes les cases.
-                reward += 50
-                state.score += 50
+                reward += 80
+                state.score += 80
                 changed = True
 
         # LEVEL 2 : START -> INTERMEDIATE -> FINAL
         elif state.level == 2:
             if current == CUBE_STATE_START:
                 state.grid[row][col] = CUBE_STATE_INTERMEDIATE
-                reward += 20
-                state.score += 20
+                reward += 10
+                state.score += 10
                 changed = True
             elif current == CUBE_STATE_INTERMEDIATE:
                 state.grid[row][col] = CUBE_STATE_FINAL
-                reward += 50
-                state.score += 50
+                reward += 40
+                state.score += 40
                 changed = True
             # sur FINAL : rien
 
@@ -355,13 +407,13 @@ class QbertEnv:
         else:
             if current == CUBE_STATE_START:
                 state.grid[row][col] = CUBE_STATE_INTERMEDIATE
-                reward += 20
-                state.score += 20
+                reward += 10
+                state.score += 10
                 changed = True
             elif current == CUBE_STATE_INTERMEDIATE:
                 state.grid[row][col] = CUBE_STATE_FINAL
-                reward += 50
-                state.score += 50
+                reward += 40
+                state.score += 40
                 changed = True
             elif current == CUBE_STATE_FINAL:
                 # cube régresse vers l'état intermédiaire
@@ -371,7 +423,15 @@ class QbertEnv:
                 changed = True
 
         if not changed:
-            reward -= 0.5
+            reward += 0
+        elif (row, col) in critical_positions:
+            if (row, col) not in self.critical_bonus_awarded:
+                reward += 200
+                self.critical_bonus_awarded.add((row, col))
+
+        if prev_potential is not None:
+            next_potential = self._potential_from_count(self._count_final_cubes(state))
+            reward += self._potential_shaping(prev_potential, next_potential)
 
         return reward
 
@@ -388,6 +448,21 @@ class QbertEnv:
                     if best is None or d < best:
                         best = d
         return best if best is not None else 0
+
+    def _nearest_deadly_distance(self, state: GameState, pos: tuple[int, int]) -> int | None:
+        """
+        Distance Manhattan vers l'ennemi mortel le plus proche, ou None s'il n'y en a pas.
+        """
+        deadly_types = {"coily_snake", "red_ball", "ugg", "wrong_way"}
+        pr, pc = pos
+        best = None
+        for enemy in state.enemies:
+            if not enemy.active or enemy.type not in deadly_types:
+                continue
+            d = abs(enemy.row - pr) + abs(enemy.col - pc)
+            if best is None or d < best:
+                best = d
+        return best
 
     def _all_cubes_final(self, state: GameState):
         """
@@ -414,16 +489,15 @@ class QbertEnv:
         """
         Si tous les cubes sont final et que le round n'est pas encore marqué
         comme terminé, met fin au round et ajoute le bonus correspondant.
-        Retourne la récompense associée (0 ou bonus).
+        Retourne la récompense associée (0 ou bonus fixe de fin de round).
         """
         if state.round_complete:
             return 0
 
         if self._all_cubes_final(state):
             state.round_complete = True
-            bonus = self._get_round_bonus(state.level, state.round)
-            state.score += bonus
-            return bonus + 3000
+            state.score += 10000.0
+            return 10000.0
 
         return 0
     def _allowed_random_enemies(self, level: int, round_: int) -> set[str]:
@@ -450,16 +524,24 @@ class QbertEnv:
         state: GameState,
         old_pos: tuple[int, int],
         action: str,
-    ):
+    ) -> tuple[bool, int]:
         """
         Vérifie si Q*bert saute sur un disque.
         Si oui :
         - désactive le disque
         - téléporte Q*bert au sommet
         - ajoute un bonus de score
-        Retourne True si un disque a été utilisé, sinon False.
+        Retourne (utilise, bonus_disque).
         """
         row, col = old_pos
+        trapped_coilies = [
+            enemy
+            for enemy in state.enemies
+            if enemy.active
+            and enemy.type == "coily_snake"
+            and abs(enemy.row - row) + abs(enemy.col - col) <= 1
+        ]
+        coily_trapped = bool(trapped_coilies)
 
         for disc in state.discs:
             if not disc.active:
@@ -471,8 +553,15 @@ class QbertEnv:
                 if row == disc.row and col == 0 and action == "up_left":
                     disc.active = False
                     state.qbert_pos = (0, 0)
-                    state.score += 100
-                    return True
+                    if coily_trapped:
+                        for enemy in trapped_coilies:
+                            enemy.active = False
+                        disc_reward = 3000
+                    else:
+                        disc_reward = 200
+                    state.score += disc_reward
+                    self.recent_positions.clear()
+                    return True, disc_reward
 
             elif disc.side == "right":
                 # disque attaché au cube (disc.row, disc.row),
@@ -480,10 +569,17 @@ class QbertEnv:
                 if row == disc.row and col == disc.row and action == "up_right":
                     disc.active = False
                     state.qbert_pos = (0, 0)
-                    state.score += 100
-                    return True
+                    if coily_trapped:
+                        for enemy in trapped_coilies:
+                            enemy.active = False
+                        disc_reward = 3000
+                    else:
+                        disc_reward = 200
+                    state.score += disc_reward
+                    self.recent_positions.clear()
+                    return True, disc_reward
 
-        return False
+        return False, 0
 
     # ------------------------------------------------------------------
     # Gestion des ennemis
@@ -589,24 +685,24 @@ class QbertEnv:
     def _update_red_ball(self, enemy: Enemy, state: GameState):
         """
         Fait tomber une boule rouge dans la pyramide.
-        Elle descend d'une rangée, en restant dans la pyramide si possible.
+        Elle descend d'une rangée en diagonale (gauche/droite).
         Quand elle atteint le bas ou sort, on la désactive.
         """
         if not enemy.active:
             return
-
-        new_row = enemy.row + 1
-        new_col = enemy.col
-
-        if not self._is_valid_position(new_row, new_col):
+        if enemy.row >= GRID_HEIGHT - 1:
             enemy.active = False
             return
 
+        candidates = [(enemy.row + 1, enemy.col), (enemy.row + 1, enemy.col + 1)]
+        valid_moves = [pos for pos in candidates if self._is_valid_position(*pos)]
+        if not valid_moves:
+            enemy.active = False
+            return
+
+        new_row, new_col = random.choice(valid_moves)
         enemy.row = new_row
         enemy.col = new_col
-
-        if enemy.row >= GRID_HEIGHT - 1:
-            enemy.active = False
 
     def _update_green_ball(self, enemy: Enemy, state: GameState):
         """
@@ -614,32 +710,38 @@ class QbertEnv:
         """
         if not enemy.active:
             return
-
-        new_row = enemy.row + 1
-        new_col = enemy.col
-
-        if not self._is_valid_position(new_row, new_col):
+        if enemy.row >= GRID_HEIGHT - 1:
             enemy.active = False
             return
 
+        candidates = [(enemy.row + 1, enemy.col), (enemy.row + 1, enemy.col + 1)]
+        valid_moves = [pos for pos in candidates if self._is_valid_position(*pos)]
+        if not valid_moves:
+            enemy.active = False
+            return
+
+        new_row, new_col = random.choice(valid_moves)
         enemy.row = new_row
         enemy.col = new_col
-
-        if enemy.row >= GRID_HEIGHT - 1:
-            enemy.active = False
 
     def _update_coily_egg(self, enemy: Enemy, state: GameState):
         """
         Fait descendre l'oeuf dans la pyramide.
-        Ici : descente en diagonale droite jusqu'en bas, puis transformation.
+        Ici : descente en diagonale gauche/droite, puis transformation en bas.
         """
-        if enemy.row < GRID_HEIGHT - 1:
-            # toujours descendre en diagonale droite
-            enemy.row += 1
-            enemy.col = min(enemy.col + 1, enemy.row)
-        else:
-            # transformation en serpent
+        if enemy.row >= GRID_HEIGHT - 1:
             enemy.type = "coily_snake"
+            return
+
+        candidates = [(enemy.row + 1, enemy.col), (enemy.row + 1, enemy.col + 1)]
+        valid_moves = [pos for pos in candidates if self._is_valid_position(*pos)]
+        if not valid_moves:
+            enemy.type = "coily_snake"
+            return
+
+        new_row, new_col = random.choice(valid_moves)
+        enemy.row = new_row
+        enemy.col = new_col
 
     def _update_coily_snake(self, enemy: Enemy, state: GameState):
         """
@@ -651,44 +753,44 @@ class QbertEnv:
         qr, qc = state.qbert_pos
         er, ec = enemy.row, enemy.col
 
-        
-        # 1) Petite chance de "hésiter" (ne pas bouger) => Coily moins oppressant.
-        if random.random() < 0.15:
+        # Coily saute comme Q*bert : on choisit le mouvement valide
+        # qui rapproche le plus de Q*bert (tie-break aléatoire).
+        candidates = [
+            (er - 1, ec - 1),  # up_left
+            (er - 1, ec),      # up_right
+            (er + 1, ec),      # down_left
+            (er + 1, ec + 1),  # down_right
+        ]
+        valid_moves = [pos for pos in candidates if self._is_valid_position(*pos)]
+        if not valid_moves:
             return 0
 
-        # 2) Coily ne fait qu'UN seul pas par update (au lieu de row + col).
-        # On choisit un mouvement qui réduit la distance de Manhattan si possible.
-        candidates: list[tuple[int, int]] = []
+        best_dist = None
+        best_moves: list[tuple[int, int]] = []
+        for nr, nc in valid_moves:
+            dist = abs(qr - nr) + abs(qc - nc)
+            if best_dist is None or dist < best_dist:
+                best_dist = dist
+                best_moves = [(nr, nc)]
+            elif dist == best_dist:
+                best_moves.append((nr, nc))
 
-        # mouvement vertical (vers Q*bert)
-        if qr > er:
-            candidates.append((er + 1, ec))
-        elif qr < er:
-            candidates.append((er - 1, ec))
-
-        # mouvement horizontal (vers Q*bert)
-        if qc > ec:
-            candidates.append((er, ec + 1))
-        elif qc < ec:
-            candidates.append((er, ec - 1))
-
-        # Si pas de candidat (déjà sur la même case), on ne bouge pas.
-        if not candidates:
-            return 0
-
-        # Choix aléatoire entre vertical/horizontal si les deux sont possibles.
-        new_er, new_ec = random.choice(candidates)
-
-        # vérifier si la nouvelle position est encore valide
-        if not self._is_valid_position(new_er, new_ec):
-            # Coily tombe dans le vide
-            enemy.active = False
-            state.score += 500
-            return 500
-
-        # sinon, on met simplement à jour sa position
+        new_er, new_ec = random.choice(best_moves)
         enemy.row, enemy.col = new_er, new_ec
         return 0
+
+    def _handle_coily_fall_on_disc(self, state: GameState) -> int:
+        """
+        Quand Q*bert prend un disque, Coily tombe s'il est en mode serpent.
+        Retourne le bonus associé.
+        """
+        bonus = 0
+        for enemy in state.enemies:
+            if enemy.active and enemy.type == "coily_snake":
+                enemy.active = False
+                state.score += 3000
+                bonus += 3000
+        return bonus
 
     # ------------------------------------------------------------------
     # Collisions

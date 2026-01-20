@@ -5,7 +5,12 @@ from typing import Tuple
 class Agent(ABC):
 
     @abstractmethod
-    def act(self, state: Tuple[int, ...]) -> int:
+    def act(
+        self,
+        state: Tuple[int, ...],
+        greedy: bool = False,
+        valid_actions: list[int] | None = None,
+    ) -> int:
         """Choisit une action à partir de l'état (tuple d'entiers)."""
         raise NotImplementedError
 

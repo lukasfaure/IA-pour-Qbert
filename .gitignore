@@ -61,7 +61,9 @@ logs/
 *.db
 
 *.json
-
+log.txt
 
 Thumbs.db
 ehthumbs.db
+PRESENTATION_SCRIPT.md
+Q_bert_Deep_Learning_Agent.pdf
